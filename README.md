@@ -9,6 +9,12 @@ An independent Windows utility for Dungeons & Dragons Online. It reads the visib
 3. Run DDO windowed or borderless. Keep the Combat tab visible and the meter clear of it.
 4. Enter your character name, select the log text and click **Start**.
 
+## Guides and development
+
+[Quick start](docs/Quick-Start.md) · [Troubleshooting](docs/Troubleshooting.md) · [Testing and feedback](docs/Testing-Guide.md) · [Changelog](CHANGELOG.md) · [Roadmap](ROADMAP.md)
+
+The [4.29 source](src/DDO%20Combat%20Meter.cmd) contains the Windows launcher, PowerShell, embedded C# and regression checks in one file. Use the versioned application ZIP under Releases for the complete player package.
+
 ## What it tracks
 
 Compare quest DPS, active DPS, peaks and past runs. Review weapon and spell criticals, sneak attacks, healing, repairs, Turn Undead and named companion damage. The overlay supports single-monitor play.
@@ -34,4 +40,5 @@ Results are estimates. Fast scrolling, cropped text and repeated messages can ca
 Report problems through GitHub Issues. Include the version, display resolution, capture settings and steps to reproduce. Keep private logs out of public issues. To share a run privately, export CSV before clicking End run and follow the submission README in the ZIP. Review files for character names and unrelated chat before sending.
 
 This community project is independent of Standing Stone Games.
+
 
