@@ -15,8 +15,23 @@ Compare quest DPS, active DPS, peaks and past runs. Review weapon and spell crit
 
 Results are estimates. Fast scrolling, cropped text and repeated messages can cause missing or duplicate hits. The meter cannot measure party damage absent from your own log. FFmpeg is optional for recorded video replay.
 
+## Screenshots
+
+### In-game overlay
+
+![Lyall in Servants of the Overlord with the DPS overlay above the action and the Combat log at bottom left](images/overlay.png)
+
+### Live meter and quest history
+
+![Live dashboard showing spell criticals, active DPS and previous runs of Servants of the Overlord](images/live-meter.png)
+
+### First launch
+
+![Empty dashboard with Select log, Start and Use DDO layout controls](images/setup.png)
+
 ## Feedback
 
 Report problems through GitHub Issues. Include the version, display resolution, capture settings and steps to reproduce. Keep private logs out of public issues. To share a run privately, export CSV before clicking End run and follow the submission README in the ZIP. Review files for character names and unrelated chat before sending.
 
 This community project is independent of Standing Stone Games.
+
