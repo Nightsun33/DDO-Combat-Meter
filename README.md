@@ -42,3 +42,9 @@ Report problems through GitHub Issues. Include the version, display resolution, 
 This community project is independent of Standing Stone Games.
 
 
+
+## Licence
+
+Copyright (c) 2026 Nightsun33
+
+The [MIT Licence](LICENSE) covers the DDO Combat Meter code and original documentation. It excludes screenshots, game assets and third-party trademarks.
