@@ -1,5 +1,19 @@
 # Changelog
 
+## 4.30.1
+- Keep the dashboard minimised on the taskbar during overlay use.
+- Restore from the taskbar, tray or Ctrl+Alt+D even after hiding the overlay.
+- Return to the dashboard when placement fails or capture stops with an error.
+- Keep Ctrl+Alt+H as a visibility toggle while tracking continues.
+
+## 4.30
+- Opt in to local .dcm recordings in OCR settings and results. Recording
+  reuses both text masks and timestamps from the selected Combat region.
+- Write compressed frames in the background with a bounded queue.
+  Report saved masks, size and skips. Limit each file to 256 MiB.
+- Replay .dcm without FFmpeg. Keep MP4, MOV, MKV and AVI video replay.
+- Link matching segment names in live run JSON. Include MIT licence.
+
 ## 4.29
 - Rejoin split Combat labels, including consecutive spell crit notices.
 - Recognize short physical hits with clipped slash, pierce or bludgeon text.
@@ -200,7 +214,7 @@
 - Initial Windows meter with combat region selection, live and rolling
   DPS, damage breakdowns, pause, reset and CSV export.
 
-## KNOWN LIMITATIONS IN 4.29
+## KNOWN LIMITATIONS IN 4.30.1
 - OCR can miss or repeat hits. Zero dropped frames does not guarantee
   complete detection.
 - Crit matching and Shared Mantle attribution are estimates. Highest hit
@@ -209,6 +223,8 @@
 - Older summaries retain their original values. New fields apply to new runs.
 
 [Quick start](docs/Quick-Start.md)
+
+
 
 
 

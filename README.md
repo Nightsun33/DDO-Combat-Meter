@@ -4,16 +4,18 @@ An independent Windows utility for Dungeons & Dragons Online. It reads the visib
 
 ## [Download the community beta](https://github.com/Nightsun33/DDO-Combat-Meter/releases)
 
-1. Under Assets, download the versioned **DDO-Combat-Meter** ZIP. Extract all files.
+1. Under Assets, download **DDO-Combat-Meter-4.30.1.zip**. Extract all files.
 2. Read **Quick start.txt** and open **DDO Combat Meter.cmd**.
 3. Run DDO windowed or borderless. Keep the Combat tab visible and the meter clear of it.
 4. Enter your character name, select the log text and click **Start**.
+
+**New in 4.30.1** — The dashboard stays on the Windows taskbar during overlay use. Press **Ctrl+Alt+H** to hide or show the overlay and **Ctrl+Alt+D** to restore the dashboard. [Optional diagnostic recordings](docs/Testing-Guide.md) let you replay a short encounter without FFmpeg.
 
 ## Guides and development
 
 [Quick start](docs/Quick-Start.md) · [Troubleshooting](docs/Troubleshooting.md) · [Testing and feedback](docs/Testing-Guide.md) · [Changelog](CHANGELOG.md) · [Roadmap](ROADMAP.md)
 
-The [4.29 source](src/DDO%20Combat%20Meter.cmd) contains the Windows launcher, PowerShell, embedded C# and regression checks in one file. Use the versioned application ZIP under Releases for the complete player package.
+The [4.30.1 source](src/DDO%20Combat%20Meter.cmd) contains the Windows launcher, PowerShell, embedded C# and regression checks in one file. Use the versioned application ZIP under Releases for the complete player package.
 
 ## What it tracks
 
@@ -48,3 +50,4 @@ This community project is independent of Standing Stone Games.
 Copyright (c) 2026 Nightsun33
 
 The [MIT Licence](LICENSE) covers the DDO Combat Meter code and original documentation. It excludes screenshots, game assets and third-party trademarks.
+
