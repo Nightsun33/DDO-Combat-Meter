@@ -8,6 +8,14 @@ For a useful report, describe what you expected, what happened and the approxima
 2. Click **End run**. In the same folder find the run-Character - Quest - timestamp.json summary. Match character, quest and time. The two timestamps can differ slightly.
 3. Keep the original files. The summary alone cannot recreate individual hits.
 
+## Optional diagnostic recording
+
+Recording is off by default. Pause, open **OCR settings and results**, tick **Save diagnostic recording** and apply. Start capture and look for **REC**. Record 30–60 seconds around the issue. Pause or export CSV to finish the file. Resuming starts another segment. Turn the option off after testing.
+
+Find the .dcm files in Documents/DDO Combat Meter/Diagnostics. The run JSON lists matching filenames under DiagnosticFiles. Each file stops at 256 MiB. Saved masks contain readable text from the selected region. Keep unrelated chat out of view. Check file size before sharing privately and delete recordings when no longer needed.
+
+End the live run and choose **Replay** to open a .dcm without FFmpeg. Offline processing may identify different hits. Skipped diagnostic frames and gaps in the combat log are separate counts.
+
 ## Optional video
 
 Record only the Combat text. Begin with a quiet moment, then capture an attack or cast and let the result appear before stopping. Include the timestamps of suspected misses. Replays export CSV separately and do not enter live history.
@@ -27,3 +35,4 @@ On Windows, open Command Prompt in the src folder and run:
 ~~~
 
 The checks are embedded in the application. They cover recognition, repeated events, critical matching, turn outcomes, exports and settings. They do not measure the accuracy of your live screen capture.
+
