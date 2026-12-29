@@ -1016,7 +1016,111 @@ public class CachedMask {
   return b;
  }
 }
+// DCM1: changed OCR masks only. One independently compressed block per frame.
+public sealed class DiagnosticWriter : IDisposable {
+ class Entry {public CachedMask Frame;public bool Major;}
+ readonly Queue<Entry> q=new Queue<Entry>();
+ readonly System.IO.BinaryWriter output;
+ readonly Thread thread;
+ readonly double origin;
+ double duration; long queued;
+ bool ending;
+ public volatile string Error;
+ public volatile int Skipped,Written;
+ long byteCount;
+ public long Bytes{get{return Interlocked.Read(ref byteCount);}}
+ public readonly string Path;
+ public DiagnosticWriter(string path,double start){
+  Path=path;origin=start;
+  output=new System.IO.BinaryWriter(new System.IO.FileStream(path,System.IO.FileMode.CreateNew,System.IO.FileAccess.Write,System.IO.FileShare.Read,65536));
+  try{
+   output.Write(0x314d4344);
+   thread=new Thread(WriteLoop);thread.IsBackground=true;thread.Priority=ThreadPriority.BelowNormal;thread.Start();
+  }catch{output.Dispose();throw;}
+ }
+ public void Offer(CachedMask frame,bool major){
+  if(Error!=null)return;
+  lock(q){
+   int size=frame.Bits.Length*2;
+   if(ending)return;
+   if(q.Count>=64 || queued+size>4194304){Skipped++;return;}
+   queued+=size;q.Enqueue(new Entry{Frame=frame,Major=major});Monitor.Pulse(q);
+  }
+ }
+ void WriteLoop(){
+  try{
+   double last=0;
+   using(var buf=new System.IO.MemoryStream()){
+    while(true){
+     Entry e;
+     lock(q){
+      while(q.Count==0&&!ending)Monitor.Wait(q);
+      if(q.Count==0)break;
+      e=q.Dequeue();queued-=e.Frame.Bits.Length*2;
+     }
+     var m=e.Frame;buf.SetLength(0);
+     using(var zip=new System.IO.Compression.DeflateStream(buf,System.IO.Compression.CompressionLevel.Fastest,true)){
+      zip.Write(m.Bits,0,m.Bits.Length);zip.Write(m.Light,0,m.Light.Length);
+     }
+     if(output.BaseStream.Position+buf.Length+64>268435456){Error="256 MiB recording limit reached";break;}
+     output.Write(e.Major?(byte)1:(byte)2);output.Write(Math.Max(0,m.Time-origin));output.Write(m.W);output.Write(m.H);
+     output.Write((int)buf.Length);output.Write(buf.GetBuffer(),0,(int)buf.Length);
+     last=Math.Max(0,m.Time-origin);Written++;System.Threading.Interlocked.Exchange(ref byteCount,output.BaseStream.Position);
+    }
+   }
+   output.Write((byte)0);output.Write(Error==null?Math.Max(last,duration):last);output.Write(Error==null?Skipped:-1);
+  }catch(Exception ex){Error=ex.Message;}
+  finally{try{output.Dispose();}catch(Exception ex){Error=ex.Message;}lock(q){q.Clear();}}
+ }
+ public void Finish(double end){
+  lock(q){if(!ending){duration=end-origin;ending=true;Monitor.Pulse(q);}}
+  thread.Join();
+ }
+ public void Dispose(){Finish(origin);}
+}
+public sealed class DiagnosticReader : IDisposable {
+ readonly System.IO.BinaryReader r;
+ public bool Major;
+ public int Skipped;
+ public bool Limited;
+ public double Duration;
+ int w,h,count;
+ long decoded;
+ public DiagnosticReader(string path){
+  r=new System.IO.BinaryReader(System.IO.File.OpenRead(path));
+  try{if(r.BaseStream.Length>268435456 || r.ReadInt32()!=0x314d4344)throw new System.IO.InvalidDataException("Invalid DDO diagnostic header.");}
+  catch{r.Dispose();throw;}
+ }
+ static void Fill(System.IO.Stream z,byte[] dst){
+  int i=0;while(i<dst.Length){int n=z.Read(dst,i,dst.Length-i);if(n<=0)throw new System.IO.InvalidDataException("Incomplete mask.");i+=n;}
+ }
+ public CachedMask Read(){
+  int tag=r.ReadByte();double t=r.ReadDouble();
+  if(!(t>=Duration && t<=604800))throw new System.IO.InvalidDataException("Invalid timestamp.");
+  Duration=t;
+  if(tag==0){
+   Skipped=r.ReadInt32();
+   Limited=Skipped==-1;if(Limited)Skipped=0;
+   if(Skipped<0 || r.BaseStream.Position!=r.BaseStream.Length)throw new System.IO.InvalidDataException("Incomplete diagnostic recording.");
+   return null;
+  }
+  int x=r.ReadInt32(),y=r.ReadInt32(),n=r.ReadInt32();
+  if((tag!=1&&tag!=2)||x<1||y<1||x>8192||y>8192||x*y>1600000||(w!=0&&(w!=x||h!=y))||n<1||n>410000||++count>500000)
+   throw new System.IO.InvalidDataException("Invalid diagnostic frame.");
+  w=x;h=y;Major=tag==1;int size=(w*h+7)/8;
+  if((decoded+=2*size)>16000000000L)throw new System.IO.InvalidDataException("Recording too large.");
+  byte[] data=r.ReadBytes(n);
+  if(data.Length!=n)throw new System.IO.EndOfStreamException();
+  var m=new CachedMask{W=w,H=h,Time=t,Bits=new byte[size],Light=new byte[size]};
+  using(var z=new System.IO.Compression.DeflateStream(new System.IO.MemoryStream(data),System.IO.Compression.CompressionMode.Decompress)){
+   Fill(z,m.Bits);Fill(z,m.Light);if(z.ReadByte()!=-1)throw new System.IO.InvalidDataException("Invalid mask length.");
+  }
+  return m;
+ }
+ public void Dispose(){r.Dispose();}
+}
 public class MaskCache {
+ public DiagnosticWriter Recorder;
  readonly Queue<CachedMask> ring=new Queue<CachedMask>();
  readonly Queue<CachedMask> pending=new Queue<CachedMask>();
  byte[] prev,buf; long memory;
@@ -1049,6 +1153,11 @@ public class MaskCache {
    item.Rows=new int[h];
    for(int y=0,j=0;y<h;y++)for(int x=0;x<w;x++,j++)item.Rows[y]+=(bits[j>>3]>>(j&7))&1;
   }
+  if(Recorder!=null)Recorder.Offer(item,major);
+  Insert(item,major);
+ }
+ public void Insert(CachedMask item,bool major){
+  var bits=item.Bits;double t=item.Time;
   lock(ring){
    Changed++;ring.Enqueue(item);if(major)pending.Enqueue(item);memory+=bits.Length*2;Peak=Math.Max(Peak,pending.Count);
    while(ring.Count>1 && (t-ring.Peek().Time>Seconds || memory>64000000 || ring.Count>Seconds*60+5)){
@@ -1187,7 +1296,9 @@ public sealed class LogCapture : IDisposable {
  public long DrawTicks,MaskTicks;
  public volatile bool Precise;
  public LogCapture(Rectangle r, Stopwatch clock,bool simulation):this(r,clock,simulation,simulation?12.5:MaskCache.Rate){}
- public LogCapture(Rectangle r, Stopwatch clock,bool simulation,double rate){
+ public LogCapture(Rectangle r, Stopwatch clock,bool simulation,double rate):this(r,clock,simulation,rate,null){}
+ public LogCapture(Rectangle r, Stopwatch clock,bool simulation,double rate,DiagnosticWriter recorder){
+  endClock=clock;Cache.Recorder=recorder;
   Cache.Live=true;worker=new Thread(delegate(){
    IntPtr timer=IntPtr.Zero;
    try{
@@ -1226,7 +1337,8 @@ public sealed class LogCapture : IDisposable {
   worker.IsBackground=true;worker.Start();
  }
  public LogFrame Next(){var m=Cache.Take();return m==null?null:new LogFrame{Time=m.Time,Image=m.Restore()};}
- public void Stop(){stop=true;worker.Join();}
+ public void Stop(){stop=true;worker.Join();if(Cache.Recorder!=null)Cache.Recorder.Finish(endClock.Elapsed.TotalSeconds);}
+ readonly Stopwatch endClock;
  public void Dispose(){Stop();while(Count>0)Cache.Take();}
 }
 '@
@@ -1411,6 +1523,10 @@ function Finish-Ocr {
 function Poll-Log {
  if($form.Visible -and $form.Bounds.IntersectsWith($region) -and $form.WindowState -ne 'Minimized'){throw 'Move the meter outside the selected log.'}
  if($capture.Error){throw $capture.Error}
+ if($capture.Cache.Recorder){
+  $rec=$capture.Cache.Recorder
+  $diagLabel.Text=if($rec.Error){"REC stopped: $($rec.Error)"}else{"REC  $([math]::Round($rec.Bytes/1MB,1)) MiB   /   $($rec.Written) masks   /   $($rec.Skipped) skipped"}
+ }
  if($ready.Count -or $control.error -or $async.IsCompleted){
   Drain-Ocr
   if($async.IsCompleted){throw "OCR worker stopped"}
@@ -1443,7 +1559,7 @@ function Save-Run($path){
 [Windows.Forms.Application]::EnableVisualStyles()
 $form=[Windows.Forms.Form]::new()
 $form.Add_FormClosed({if($capture){$capture.Dispose()}})
-$form.Text='DDO Combat Meter 4.29'
+$form.Text='DDO Combat Meter 4.30.1'
 $form.ClientSize=[Drawing.Size]::new(816,738)
 $form.FormBorderStyle='FixedSingle';$form.MaximizeBox=$false
 $form.TopMost=$true;$form.BackColor='#101923';$form.ForeColor='White'
@@ -1787,7 +1903,7 @@ function Archive-Run($reason){
  Measure-Run
  $largest=$events | Where-Object {$_.Group -notin 'Healing','Confirmation','Outgoing','Resisted'} | Sort-Object Damage,Critical -Descending | Select-Object -First 1
  Update-Uptime $clock.Elapsed.TotalSeconds
- $r=[pscustomobject]@{RecoveredCrits=$recoveredCrits;DuplicateCandidates=$duplicateCandidates;ClipWarnings=$clipWarnings;Divine=$divine;TurnUndead=$turns.ToArray();PositiveDamage=[long]$metrics.types.positive;PositiveHealing=$metrics.restored.Healing;PositiveCrits=$metrics.posCrit;CombatUptimeSeconds=$upSeconds;ArcaneFailures=[int]$statusCounts['Arcane failure'];Incapacitations=[int]$statusCounts.Incapacitated;Deaths=[int]$statusCounts.Death;StatusEvents=$incidents.ToArray();AuraWindowHits=@($events|Where-Object {$_.AuraWindow -and $_.Group -ne 'Healing'}).Count;OutgoingHP=$metrics.given;HealingByRecipient=$metrics.recipients;OutgoingByKind=$metrics.outKinds;SneakPercent=$metrics.share;ReviewWeaponLinks=$metrics.low;AttributedDamage=$metrics.knownDamage;SpellCritBreakdown=$metrics.spells;RaidMode=[MaskCache]::Raid;LagPeriods=$lagLog;MaxLagSeconds=[math]::Round($maxDelay,3);MergedFrames=$merged;ScrollMatches=$scrollCount;MinorSkipped=$trimmed;CaptureSeconds=$runtimeSec;FramesSampled=$samples;AchievedFPS=[math]::Round($samples/[math]::Max(0.01,$runtimeSec),2);LateFrames=$late;CopyMs=[math]::Round(1000.0*$drawTicks/[Diagnostics.Stopwatch]::Frequency/[math]::Max(1,$samples),3);MaskMs=[math]::Round(1000.0*$maskTicks/[Diagnostics.Stopwatch]::Frequency/[math]::Max(1,$samples),3);WeaponSequences=@(Attack-Report);NumericChecks=$numberChecks;PeakQueue=$queuePeak;JoinedLines=$joined;DigitCorrections=$corrected;CaptureFPS=[MaskCache]::Rate;CacheSeconds=[MaskCache]::Seconds;DamageByType=$metrics.types;SourcePercent=$metrics.sourcePct;TypePercent=$metrics.typePct;ResistedRolls=$metrics.resisted;SequenceRepairs=$repairs;SuppressedRows=$suppressed;SuppressedRolls=$duplicateRolls;OverlapGaps=$script:overlapGaps;Bridged=$bridged;OcrRetries=$retryCount;HighestHitMessage=$largest.Message;HighestHitSpell=$largest.Spell;HighestHitEvidence=$largest.Evidence;HighestHitCritical=[bool]$largest.Critical;Character=$who.Text.Trim();Quest=$area.Text.Trim();Date=(Get-Date -Format 'yyyy-MM-dd HH:mm');Seconds=$clock.Elapsed.TotalSeconds;Damage=$metrics.damage;QuestDPS=$overall;ActiveDPS=$fighting;Peak=$metrics.peak;Sustained=$sustain;Gaps=$gaps;Dropped=$dropped;SpellCritCount=$metrics.spellCount;SpellCritDamage=$metrics.spellDamage;TopSpellCrit=$metrics.spellTop;RecoveryCriticalCounts=$metrics.hpCount;RecoveryCriticalAmounts=$metrics.hpCrit;TopRecoveryCrit=$metrics.hpBest;Recovery=$metrics.restored;HPRecovered=$metrics.hpTotal;MantleEstimate=$metrics.mantle;Sources=$metrics.bySource;PetName=$petName.Text;Summons=$summonNames.Text;HighestHit=$highest;Confirmations=$confirms;SneakAttackHits=$metrics.sneakHits;SneakAttackDamage=$metrics.sneakTotal;SneakAttackDPS=$metrics.sneakDPS;TopSneakAttack=$metrics.sneakBest;SneakAttackCrits=$metrics.sneakCrits;WeaponCritCount=$metrics.weaponCount;WeaponCritDamage=$metrics.weaponTotal;TopWeaponCrit=$metrics.weaponBest;UnmatchedRolls=($metrics.rolls-$metrics.linked);TopCrit=$script:crit;TopCritInferred=$script:inferred;TopSpellName=$metrics.topSpellName;Reason=$reason}
+ $r=[pscustomobject]@{DiagnosticFiles=@($script:diagRuns);RecoveredCrits=$recoveredCrits;DuplicateCandidates=$duplicateCandidates;ClipWarnings=$clipWarnings;Divine=$divine;TurnUndead=$turns.ToArray();PositiveDamage=[long]$metrics.types.positive;PositiveHealing=$metrics.restored.Healing;PositiveCrits=$metrics.posCrit;CombatUptimeSeconds=$upSeconds;ArcaneFailures=[int]$statusCounts['Arcane failure'];Incapacitations=[int]$statusCounts.Incapacitated;Deaths=[int]$statusCounts.Death;StatusEvents=$incidents.ToArray();AuraWindowHits=@($events|Where-Object {$_.AuraWindow -and $_.Group -ne 'Healing'}).Count;OutgoingHP=$metrics.given;HealingByRecipient=$metrics.recipients;OutgoingByKind=$metrics.outKinds;SneakPercent=$metrics.share;ReviewWeaponLinks=$metrics.low;AttributedDamage=$metrics.knownDamage;SpellCritBreakdown=$metrics.spells;RaidMode=[MaskCache]::Raid;LagPeriods=$lagLog;MaxLagSeconds=[math]::Round($maxDelay,3);MergedFrames=$merged;ScrollMatches=$scrollCount;MinorSkipped=$trimmed;CaptureSeconds=$runtimeSec;FramesSampled=$samples;AchievedFPS=[math]::Round($samples/[math]::Max(0.01,$runtimeSec),2);LateFrames=$late;CopyMs=[math]::Round(1000.0*$drawTicks/[Diagnostics.Stopwatch]::Frequency/[math]::Max(1,$samples),3);MaskMs=[math]::Round(1000.0*$maskTicks/[Diagnostics.Stopwatch]::Frequency/[math]::Max(1,$samples),3);WeaponSequences=@(Attack-Report);NumericChecks=$numberChecks;PeakQueue=$queuePeak;JoinedLines=$joined;DigitCorrections=$corrected;CaptureFPS=[MaskCache]::Rate;CacheSeconds=[MaskCache]::Seconds;DamageByType=$metrics.types;SourcePercent=$metrics.sourcePct;TypePercent=$metrics.typePct;ResistedRolls=$metrics.resisted;SequenceRepairs=$repairs;SuppressedRows=$suppressed;SuppressedRolls=$duplicateRolls;OverlapGaps=$script:overlapGaps;Bridged=$bridged;OcrRetries=$retryCount;HighestHitMessage=$largest.Message;HighestHitSpell=$largest.Spell;HighestHitEvidence=$largest.Evidence;HighestHitCritical=[bool]$largest.Critical;Character=$who.Text.Trim();Quest=$area.Text.Trim();Date=(Get-Date -Format 'yyyy-MM-dd HH:mm');Seconds=$clock.Elapsed.TotalSeconds;Damage=$metrics.damage;QuestDPS=$overall;ActiveDPS=$fighting;Peak=$metrics.peak;Sustained=$sustain;Gaps=$gaps;Dropped=$dropped;SpellCritCount=$metrics.spellCount;SpellCritDamage=$metrics.spellDamage;TopSpellCrit=$metrics.spellTop;RecoveryCriticalCounts=$metrics.hpCount;RecoveryCriticalAmounts=$metrics.hpCrit;TopRecoveryCrit=$metrics.hpBest;Recovery=$metrics.restored;HPRecovered=$metrics.hpTotal;MantleEstimate=$metrics.mantle;Sources=$metrics.bySource;PetName=$petName.Text;Summons=$summonNames.Text;HighestHit=$highest;Confirmations=$confirms;SneakAttackHits=$metrics.sneakHits;SneakAttackDamage=$metrics.sneakTotal;SneakAttackDPS=$metrics.sneakDPS;TopSneakAttack=$metrics.sneakBest;SneakAttackCrits=$metrics.sneakCrits;WeaponCritCount=$metrics.weaponCount;WeaponCritDamage=$metrics.weaponTotal;TopWeaponCrit=$metrics.weaponBest;UnmatchedRolls=($metrics.rolls-$metrics.linked);TopCrit=$script:crit;TopCritInferred=$script:inferred;TopSpellName=$metrics.topSpellName;Reason=$reason}
  $file=Join-Path $root (Get-RunName $r (Get-Date -Format yyyyMMdd-HHmmss-fffffff))
  $r|ConvertTo-Json -Depth 5|Set-Content -LiteralPath $file -Encoding UTF8 -ErrorAction Stop
  $script:history=@($r)+$history
@@ -1835,6 +1951,11 @@ function Stop-Run {
  $timer.Stop();$clock.Stop();$state.ForeColor="Aquamarine"
  if($capture){
   $capture.Stop()
+  if($capture.Cache.Recorder){
+   $rlog=$capture.Cache.Recorder
+   $script:lastDiag=if($rlog.Error){"Recording error: $($rlog.Error)"}else{"$($rlog.Written) masks, $($rlog.Skipped) skipped, $([math]::Round($rlog.Bytes/1MB,2)) MiB"}
+   $diagLabel.Text="REC ended / $lastDiag"
+  }
   $script:runtimeSec+=$capture.Runtime.Elapsed.TotalSeconds
   $script:merged+=$capture.Cache.Merged;$script:scrollCount+=$capture.Cache.Scrolls;$script:trimmed+=$capture.Cache.Thinned
   $script:maxDelay=[math]::Max($maxDelay,$capture.Cache.Worst)
@@ -1852,7 +1973,7 @@ function Stop-Run {
 }
 function Clear-Run {
  $script:duplicateCandidates=0;$script:recoveredCrits=0
- Stop-Run;Reset-Turns;$script:incidents=[Collections.Generic.List[object]]::new();$script:statusCounts=@{};$script:statusFrame=0;$script:seenStatus=@{};$script:downAt=$null;$script:upSeconds=0;$script:nextUptime=0;$script:runtimeSec=0.0;$script:lagLog=@();$script:merged=0;$script:scrollCount=0;$script:trimmed=0;$script:maxDelay=0.0;$script:health='Ready';$script:lastDrop=0;$script:redUntil=0;$script:votes=@{};$script:corrected=0;$script:recentKeys=@();$script:repairs=0;$script:suppressed=0;$script:duplicateRolls=0;$script:partialHit="";$script:joined=0;$script:samples=0;$script:queuePeak=0;$script:late=0;$script:drawTicks=0L;$script:maskTicks=0L;$script:attack=$null;$script:primary=$null;$script:nearby=[Collections.Generic.Queue[OcrWindow]]::new();$script:pendingFrames=[Collections.Generic.Queue[object]]::new();$script:numberChecks=0;$script:retryCount=0;$script:bridged=0;$script:replay=$false;Reset-Metrics;$script:dropped=0;$events.Clear();$script:tot=$null;$clock.Reset();$script:overlapGaps=0;$script:gaps=0;$view.Clear();$visible.Text="No preview yet.";$script:demoMode=$false;Show-Stats
+ Stop-Run;$script:diagRuns=@();Reset-Turns;$script:incidents=[Collections.Generic.List[object]]::new();$script:statusCounts=@{};$script:statusFrame=0;$script:seenStatus=@{};$script:downAt=$null;$script:upSeconds=0;$script:nextUptime=0;$script:runtimeSec=0.0;$script:lagLog=@();$script:merged=0;$script:scrollCount=0;$script:trimmed=0;$script:maxDelay=0.0;$script:health='Ready';$script:lastDrop=0;$script:redUntil=0;$script:votes=@{};$script:corrected=0;$script:recentKeys=@();$script:repairs=0;$script:suppressed=0;$script:duplicateRolls=0;$script:partialHit="";$script:joined=0;$script:samples=0;$script:queuePeak=0;$script:late=0;$script:drawTicks=0L;$script:maskTicks=0L;$script:attack=$null;$script:primary=$null;$script:nearby=[Collections.Generic.Queue[OcrWindow]]::new();$script:pendingFrames=[Collections.Generic.Queue[object]]::new();$script:numberChecks=0;$script:retryCount=0;$script:bridged=0;$script:replay=$false;Reset-Metrics;$script:dropped=0;$events.Clear();$script:tot=$null;$clock.Reset();$script:overlapGaps=0;$script:gaps=0;$view.Clear();$visible.Text="No preview yet.";$script:demoMode=$false;Show-Stats
 }
 function Scan {
  if($form.Visible -and $form.Bounds.IntersectsWith($region) -and $form.WindowState -ne 'Minimized'){throw 'Move the meter outside the selected log.'}
@@ -2010,6 +2131,18 @@ function Observe-Title([string]$title){
  Start-Meter
  $notice.Text="Switched to $target"
 }
+function New-Recording {
+ if(!$script:diagnostics){return}
+ if($region.Width*$region.Height -gt 1600000 -or $region.Width -gt 8192 -or $region.Height -gt 8192){throw 'Select just the combat log to record.'}
+ $folder=Join-Path $root 'Diagnostics'
+ [void][IO.Directory]::CreateDirectory($folder)
+ $name=($who.Text.Trim() -replace '[^a-zA-Z0-9_-]','_')
+ $path=Join-Path $folder ("DDO-"+$name.Substring(0,[math]::Min(40,$name.Length))+"-"+(Get-Date -Format 'yyyyMMdd-HHmmss-fffffff')+'.dcm')
+ $writer=[DiagnosticWriter]::new($path,$clock.Elapsed.TotalSeconds)
+ $script:diagFile=$path
+ $script:diagRuns+=@([IO.Path]::GetFileName($path))
+ return $writer
+}
 function Start-Meter {
  if(!$who.Text.Trim() -or !$area.Text.Trim()){throw 'Enter a character and area first.'}
  [IO.File]::WriteAllText($profileFile,$who.Text.Trim())
@@ -2020,7 +2153,12 @@ function Start-Meter {
   try{[void](Update-QuestBox)}catch{$script:hudStatus='Waiting for objectives.'}
  }
  $clock.Start()
- if(!$Test){$script:capture=[LogCapture]::new($region,$clock,$false);Begin-Ocr}
+ if(!$Test){
+  $writer=$null
+  try{$writer=New-Recording}catch{$diagLabel.Text="Recording off: $($_.Exception.GetBaseException().Message)";$script:diagnostics=$false}
+  try{$script:capture=[LogCapture]::new($region,$clock,$false,[double][MaskCache]::Rate,$writer);Begin-Ocr}
+  catch{if($writer){$writer.Finish($clock.Elapsed.TotalSeconds)};throw}
+ }
  $timer.Start();$run.Text='Pause';$choose.Enabled=$false
  $pickTitle.Enabled=$false;$petName.ReadOnly=$true;$summonNames.ReadOnly=$true;$who.ReadOnly=$true;$area.ReadOnly=$true
  $script:reads=0;$script:due=0
@@ -2082,9 +2220,11 @@ function FF-Pick($parent){
 }
 $script:ffConfig=Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'DDO Combat Meter\ffmpeg-path.txt'
 if($Test){$script:ffConfig=Join-Path $root 'ffmpeg-path.txt'}
+$script:diagRuns=@();$script:diagnostics=$false;$script:diagFile='';$script:lastDiag=''
+$diagLabel=Ui Label '' 16 593 374 19 8 $mint
 $quality.Add_Click({
  $dlg=[Windows.Forms.Form]::new()
- $dlg.Text='Capture and results';$dlg.StartPosition='CenterParent';$dlg.ClientSize=[Drawing.Size]::new(540,506)
+ $dlg.Text='Capture and results';$dlg.StartPosition='CenterParent';$dlg.ClientSize=[Drawing.Size]::new(540,570)
  $dlg.BackColor=$form.BackColor;$dlg.ForeColor='White';$dlg.Font=[Drawing.Font]::new('Segoe UI',10)
  $script:ffDisplay=FF-Resolve
  $freq=[Windows.Forms.ComboBox]::new();$seconds=[Windows.Forms.ComboBox]::new()
@@ -2094,13 +2234,16 @@ $quality.Add_Click({
  $freq.Items.AddRange([object[]]@(30,45,60));$seconds.Items.AddRange([object[]]@(5,10,15))
  $freq.SelectedItem=[MaskCache]::Rate;$seconds.SelectedItem=[MaskCache]::Seconds
  $top=[Windows.Forms.Label]::new();$top.SetBounds(14,10,508,26);$top.Text='Live target FPS           Cache seconds          Pause to change';$dlg.Controls.Add($top)
- $box=[Windows.Forms.TextBox]::new();$box.Multiline=$true;$box.ReadOnly=$true;$box.ScrollBars='Vertical';$box.BackColor='#162839';$box.ForeColor='White';$box.SetBounds(14,82,512,357);$dlg.Controls.Add($box)
- $download=[Windows.Forms.Button]::new();$download.Text='Download FFmpeg';$download.SetBounds(14,451,163,38)
- $chooseFF=[Windows.Forms.Button]::new();$chooseFF.Text='Choose FFmpeg';$chooseFF.SetBounds(182,451,160,38)
+ $diagOpt=[Windows.Forms.CheckBox]::new();$diagOpt.SetBounds(14,74,516,24);$diagOpt.Text='Save diagnostic recording (.dcm) for each live segment'
+ $diagOpt.Checked=$script:diagnostics;$diagOpt.Enabled=!$clock.IsRunning;$dlg.Controls.Add($diagOpt)
+ $privacy=[Windows.Forms.Label]::new();$privacy.SetBounds(14,101,512,43);$privacy.Text='Includes readable text in the selected log. Saved under Documents / DDO Combat Meter / Diagnostics. Pause ends the file.';$dlg.Controls.Add($privacy)
+ $box=[Windows.Forms.TextBox]::new();$box.Multiline=$true;$box.ReadOnly=$true;$box.ScrollBars='Vertical';$box.BackColor='#162839';$box.ForeColor='White';$box.SetBounds(14,146,512,357);$dlg.Controls.Add($box)
+ $download=[Windows.Forms.Button]::new();$download.Text='Download FFmpeg';$download.SetBounds(14,515,163,38)
+ $chooseFF=[Windows.Forms.Button]::new();$chooseFF.Text='Choose FFmpeg';$chooseFF.SetBounds(182,515,160,38)
  foreach($btn in $download,$chooseFF){$btn.BackColor='#24384B';$dlg.Controls.Add($btn)}
  $download.Add_Click({try{Start-Process 'https://ffmpeg.org/download.html'}catch{[void][Windows.Forms.MessageBox]::Show('Open https://ffmpeg.org/download.html in your browser.')}})
  $chooseFF.Add_Click({$picked=FF-Pick $dlg;if($picked){$script:ffDisplay=$picked;$box.Text="Saved FFmpeg    $picked"+[Environment]::NewLine+$box.Text}})
- $ok=[Windows.Forms.Button]::new();$ok.Text='Apply and close';$ok.SetBounds(348,451,178,38);$ok.DialogResult='OK';$ok.BackColor='#24384B';$dlg.Controls.Add($ok)
+ $ok=[Windows.Forms.Button]::new();$ok.Text='Apply and close';$ok.SetBounds(348,515,178,38);$ok.DialogResult='OK';$ok.BackColor='#24384B';$dlg.Controls.Add($ok)
  $tick=[Windows.Forms.Timer]::new();$tick.Interval=750
  $refresh={
   $src=if($replay){'Replay (30 fps)'}elseif($clock.IsRunning){'Live'}else{'Paused'}
@@ -2132,6 +2275,7 @@ $quality.Add_Click({
    $flag=if($entry.Ambiguous){'REVIEW'}elseif(!$entry.Assigned){'UNMATCHED'}else{'Linked'}
    $info+="$($entry.Seconds)s   $flag   $($entry.Assigned)   /   $($entry.Sequence)"
   }
+  if($script:diagFile){$info+="Diagnostic file    $script:diagFile";$info+=$diagLabel.Text}
   $info+="FFmpeg    $(if($script:ffDisplay){$script:ffDisplay}else{'Choose ffmpeg.exe for Replay'})"
   $value=$info -join [Environment]::NewLine
   if($box.Text -ne $value){$scroll=$box.SelectionStart;$box.Text=$value;$box.SelectionStart=[math]::Min($scroll,$box.TextLength);$box.ScrollToCaret()}
@@ -2141,6 +2285,8 @@ $quality.Add_Click({
   & $refresh
   $tick.Start()
   if($dlg.ShowDialog($form) -eq 'OK' -and !$clock.IsRunning){
+   $script:diagnostics=$diagOpt.Checked
+   $diagLabel.Text=if($script:diagnostics){'REC enabled / starts with next live capture'}else{''}
    [MaskCache]::Rate=[int]$freq.SelectedItem;[MaskCache]::Seconds=[int]$seconds.SelectedItem;[MaskCache]::Raid=$raidOption.Checked
    if(!$Test){[IO.File]::WriteAllText($captureSettings,"$([MaskCache]::Rate),$([MaskCache]::Seconds),$([MaskCache]::Raid)")}
   }
@@ -2250,14 +2396,20 @@ function Replay-Clip([string]$file,[string]$exe){
  $script:cancelMovie=$false
  Update-Names
  $cache=[MaskCache]::new();$ctx=@{movie=$true};$frame=0
- $reader=[MovieReader]::new($exe,$file)
+ $diag=[IO.Path]::GetExtension($file) -eq '.dcm'
+ $reader=if($diag){[DiagnosticReader]::new($file)}else{[MovieReader]::new($exe,$file)}
  try{
   while(!$cancelMovie -and ($img=$reader.Read())){
+   if($diag){
+    $script:movieTime=$img.Time
+    $cache.Insert($img,$reader.Major)
+   }else{
    $script:movieTime=$frame/30.0
    try{
     if($img.Width*$img.Height -gt 1600000){throw 'Crop the clip to the combat log first.'}
     $cache.Push($img,$movieTime,$false)
    }finally{$img.Dispose()}
+   }
    $frame++;$script:samples=$frame
    $item=$cache.Take()
    if($item){
@@ -2272,9 +2424,11 @@ function Replay-Clip([string]$file,[string]$exe){
   }
   Flush-Window ([double]::MaxValue)
   if(!$frame){throw 'No frames decoded.'}
-  $script:movieTime=$frame/30.0
+  $script:movieTime=if($diag){$reader.Duration}else{$frame/30.0}
   Show-Stats
   $state.Text="Replay  {0:N1}s  /  {1} gaps  /  {2} bridged  /  {3} retries" -f $movieTime,$gaps,$bridged,$retryCount
+  if($diag -and $reader.Limited){$state.Text="Partial recording: size limit reached. "+$state.Text}
+  if($diag -and $reader.Skipped){$state.Text="Partial recording: $($reader.Skipped) masks skipped. "+$state.Text}
   if($cancelMovie){$state.Text='Partial replay. Reset before live capture.'}
  }finally{$reader.Dispose()}
 }
@@ -2283,13 +2437,17 @@ $movie.Add_Click({
  if($events.Count -or $turns.Count -or $clock.IsRunning){$state.Text='End or reset the run before replay.';return}
  $dlg=[Windows.Forms.OpenFileDialog]::new()
  try{
-  $exe=FF-Resolve
+  $dlg.Title='Select a diagnostic recording or cropped combat video'
+  $dlg.Filter='Combat recordings|*.dcm;*.mp4;*.mkv;*.mov;*.avi|Diagnostic cache|*.dcm|Video|*.mp4;*.mkv;*.mov;*.avi'
+  if($script:diagFile){$dlg.InitialDirectory=[IO.Path]::GetDirectoryName($script:diagFile)}
+  if($dlg.ShowDialog($form) -ne 'OK'){return}
+  $exe=''
+  if([IO.Path]::GetExtension($dlg.FileName) -ne '.dcm'){$exe=FF-Resolve
   if(!$exe){
    $exe=FF-Pick $form
    if(!$exe){$state.Text='Open OCR settings and results > Download FFmpeg.';return}
   }
-  $dlg.FileName='';$dlg.Title='Select a recording cropped to just the combat log';$dlg.Filter='Video|*.mp4;*.mkv;*.mov;*.avi'
-  if($dlg.ShowDialog($form) -ne 'OK'){return}
+  }
   $enabled=@($form.Controls|Where-Object {$_.Enabled -and $_ -ne $movie -and $_ -isnot [Windows.Forms.Label]})
   foreach($ctl in $enabled){$ctl.Enabled=$false}
   $script:busyMovie=$true;$movie.Text='Cancel'
@@ -2431,7 +2589,7 @@ public class MeterFloat : Form {
 $floatMeter=[MeterFloat]::new()
 $trayMeter=[Windows.Forms.NotifyIcon]::new()
 $trayMeter.Icon=[Drawing.SystemIcons]::Application
-$trayMeter.Text='DDO Combat Meter 4.29'
+$trayMeter.Text='DDO Combat Meter 4.30.1'
 $floatMenu=[Windows.Forms.ContextMenuStrip]::new()
 $trayMeter.ContextMenuStrip=$floatMenu
 $floatMeter.ContextMenuStrip=$floatMenu
@@ -2446,19 +2604,41 @@ function Float-Item($items,$label,$action){
  return $item
 }
 function Restore-Meter {
+ if($script:restoringMeter -or $form.IsDisposed){return}
+ $script:restoringMeter=$true
+ $script:floatMode=$false;$script:floatHidden=$false
  $floatTick.Stop()
- $script:floatMode=$false
- $floatMeter.ReleaseKeys()
- $floatMeter.Hide()
- $trayMeter.Visible=$false
- if($clock.IsRunning -and $form.Bounds.IntersectsWith($region)){
-  $wa=[Windows.Forms.Screen]::FromRectangle($region).WorkingArea
-  $corner=[Drawing.Point]::new(($wa.Right-$form.Width),$wa.Top)
-  $rect=[Drawing.Rectangle]::new($corner,$form.Size)
-  if($wa.Contains($rect) -and !$rect.IntersectsWith($region)){$form.Location=$corner}
-  else{Stop-Run;$state.Text='Paused to avoid covering your log.'}
+ try{
+  $floatMeter.Pending=0
+  $floatMeter.ReleaseKeys()
+  $floatMeter.Hide()
+  $bounds=if($form.WindowState -eq 'Minimized'){$form.RestoreBounds}else{$form.Bounds}
+  $wa=[Windows.Forms.Screen]::FromRectangle($bounds).WorkingArea
+  $x=[math]::Max($wa.Left,[math]::Min($bounds.Left,$wa.Right-$bounds.Width))
+  $y=[math]::Max($wa.Top,[math]::Min($bounds.Top,$wa.Bottom-$bounds.Height))
+  $dest=[Drawing.Rectangle]::new($x,$y,$bounds.Width,$bounds.Height)
+  if($clock.IsRunning -and $dest.IntersectsWith($region)){
+   foreach($cx in @($wa.Left,($wa.Right-$bounds.Width))){
+    foreach($cy in @($wa.Top,($wa.Bottom-$bounds.Height))){
+     $rect=[Drawing.Rectangle]::new($cx,$cy,$bounds.Width,$bounds.Height)
+     if($wa.Contains($rect) -and !$rect.IntersectsWith($region)){$dest=$rect;break}
+    }
+    if(!$dest.IntersectsWith($region)){break}
+   }
+   if($dest.IntersectsWith($region)){Stop-Run;$state.Text='Paused to avoid covering your log.'}
+  }
+ }catch{
+  $timer.Stop();$clock.Stop();$run.Text='Start'
+  $state.Text="Restore interrupted: $($_.Exception.GetBaseException().Message)"
+ }finally{
+  try{
+   $form.WindowState='Normal'
+   if(!$form.Visible){$form.Show()}
+   if($dest){$form.Location=$dest.Location}
+   $form.BringToFront();$form.Activate()
+   if($form.Visible -and $form.WindowState -eq 'Normal'){$trayMeter.Visible=$false}
+  }finally{$script:restoringMeter=$false}
  }
- $form.Show();$form.WindowState='Normal';$form.Activate()
 }
 function Fit-Meter {
  $boxes=@($region,$watch)
@@ -2468,16 +2648,15 @@ function Fit-Meter {
  $floatMeter.Work=[Windows.Forms.Screen]::FromRectangle($region).WorkingArea
  $floatMeter.Height=104+21*$floatMeter.Rows.Length
  if(!$floatMeter.Place($floatPoint)){
-  $script:floatHidden=$true
-  $floatMeter.Hide()
-  $trayMeter.ShowBalloonTip(3000,'Meter hidden','No space clear of OCR. Use the tray to restore the dashboard.','Info')
+  Restore-Meter
+  $state.Text='Overlay will not fit. Select fewer fields or a smaller log region.'
   return
  }
  if(!$floatHidden){$floatMeter.Show()}
 }
 function Paint-Meter {
  $mode=if($clock.IsRunning){'LIVE'}else{'PAUSED'}
- $floatMeter.Header="DDO   /   $mode   /   $(if($clock.IsRunning){$health})"
+ $floatMeter.Header="$(if($capture -and $capture.Cache.Recorder){'REC'}else{'DDO'})   /   $mode   /   $(if($clock.IsRunning){$health})"
  $floatMeter.Rate=$main.Text+' DPS'
  $values=@($overall,$fighting,$metrics.peak,$crit,$metrics.damage,$tot.Healing,$gaps,$highest,$metrics.given,$upSeconds,[int]$statusCounts["Arcane failure"],[int]$statusCounts.Incapacitated,[int]$statusCounts.Death,$divine.Uses,$divine.KillTurns,$divine.Destroyed,$divine.Best,$divine.Average,$divine.MaxHD,$divine.Capacity,[long]$metrics.types.positive,$metrics.restored.Healing,$metrics.posCrit,$metrics.hpCount.Healing,$divine.Successful,$divine.Cowered,$divine.Affected,$divine.Unknown,$divine.AverageAffected,$divine.CowerTurns)
  $list=@()
@@ -2488,7 +2667,7 @@ function Paint-Meter {
   }
  }
  $floatMeter.Rows=[string[]]$list
- $floatMeter.Foot=if($clock.Elapsed.TotalSeconds -le $warnUntil){'Check log width / Ctrl+Alt+D'}elseif($floatMeter.Locked){'Locked    /    Ctrl+Alt+L to unlock'}else{'Drag to move    /    Right-click menu'}
+ $floatMeter.Foot=if($capture -and $capture.Cache.Recorder -and $capture.Cache.Recorder.Error){'REC error / Ctrl+Alt+D'}elseif($clock.Elapsed.TotalSeconds -le $warnUntil){'Check log width / Ctrl+Alt+D'}elseif($floatMeter.Locked){'Locked    /    Ctrl+Alt+L to unlock'}else{'Drag to move    /    Right-click menu'}
  $floatMeter.Invalidate()
 }
 function Float-Action($id){
@@ -2513,6 +2692,10 @@ function Float-Action($id){
    5 {$floatMeter.LockMouse(!$floatMeter.Locked);$lockItem.Checked=$floatMeter.Locked}
   }
   Paint-Meter
+ }catch{
+  $problem=$_.Exception.GetBaseException().Message
+  Restore-Meter
+  $state.Text="Overlay action failed: $problem"
  }finally{$script:floatBusy=$false}
 }
 $hideItem=Float-Item $floatMenu.Items 'Hide / show overlay    Ctrl+Alt+H' {Float-Action 1}
@@ -2555,8 +2738,13 @@ function Load-OverlayPrefs {
 }
 if(!$Test){Load-OverlayPrefs}
 $trayMeter.add_DoubleClick({Restore-Meter})
+$form.add_Resize({
+ if($floatMode -and !$script:restoringMeter -and $form.WindowState -eq 'Normal'){$floatMeter.Pending=2}
+})
 $floatMeter.add_LocationChanged({$script:floatPoint=$floatMeter.Location})
 $floatTick.add_Tick({
+ try{
+ if($floatMode -and $form.Visible -and $form.WindowState -eq 'Normal'){Restore-Meter;return}
  if($floatMeter.Pending){
   $cmdId=$floatMeter.Pending;$floatMeter.Pending=0
   Float-Action $cmdId
@@ -2565,17 +2753,24 @@ $floatTick.add_Tick({
   if(!$clock.IsRunning -and $run.Text -eq 'Start' -and $state.Text -notmatch '^(Paused|Ready)'){Restore-Meter;return}
   Paint-Meter
  }
+ }catch{
+  $problem=$_.Exception.GetBaseException().Message
+  Restore-Meter
+  $state.Text="Overlay update failed: $problem"
+ }
 })
 $heading.add_Click({
  if($busyMovie -or $replay){$state.Text='Finish replay and reset before using Overlay.';return}
  if(!$region){$state.Text='Select the combat log before using Overlay.';return}
- $form.Hide()
  try{
+  $form.WindowState='Minimized'
+  $floatMeter.Pending=0
   if(!$clock.IsRunning){Toggle-Capture}
   if(!$clock.IsRunning){Restore-Meter;return}
   $script:floatMode=$true;$script:floatHidden=$false
   $trayMeter.Visible=$true
   Paint-Meter;Fit-Meter
+  if(!$floatMode){return}
   $missed=''
   foreach($i in 1..5){
    $k='HDPRL'[$i-1]
@@ -3020,7 +3215,7 @@ if($Test){
  $script:frame=@()
  $who.Text='Overlay Tester';$area.Text='Practice'
  $heading.PerformClick()
- if(!$clock.IsRunning -or $form.Visible -or !$trayMeter.Visible){throw "Overlay start failed: $($state.Text)"}
+ if(!$clock.IsRunning -or !$form.Visible -or $form.WindowState -ne 'Minimized' -or !$trayMeter.Visible){throw "Overlay start failed: $($state.Text)"}
  Float-Action 3
  if($clock.IsRunning -or !$floatMode){throw 'Pause failed'}
  Float-Action 3
@@ -3028,7 +3223,7 @@ if($Test){
  Float-Action 2
  if(!$form.Visible -or $trayMeter.Visible){throw 'Return failed'}
  Stop-Run
- '4.23 hidden dashboard start, tray, pause and resume passed'
+ '4.23 minimized dashboard start, tray, pause and resume passed'
  $oldRaid=[MaskCache]::Raid
  [MaskCache]::Raid=$true
  $probe=[MaskCache]::new();$probe.Live=$true
@@ -3180,6 +3375,62 @@ if($Test){
  [IO.File]::Delete($fixture)
  if((FF-Resolve) -eq $fixture){throw 'Stale FFmpeg lookup failed'}
  '4.29 split crits, repeated hits, clipped damage, duplicate suppression and FFmpeg settings passed'
+ Clear-Run
+ $who.Text='Diagnostic Tester';$script:region=[Drawing.Rectangle]::new(0,0,395,486)
+ if($script:diagnostics -or (New-Recording)){throw 'Diagnostic recorder should default to off'}
+ $script:diagnostics=$true
+ $prevPath=''
+ foreach($segment in 1,2){
+  $clock.Start()
+  $rec=New-Recording
+  if(!$rec -or $rec.Path -eq $prevPath){throw 'Recorder path collision'}
+  $prevPath=$rec.Path
+  $script:capture=[LogCapture]::new($region,$clock,$true,30.0,$rec)
+  Start-Sleep -Milliseconds 400
+  Stop-Run
+  if($rec.Error -or $rec.Skipped -or $rec.Written -lt 1){throw 'Failed live diagnostic segment'}
+  $testReader=[DiagnosticReader]::new($rec.Path)
+  try{
+   $count=0
+   while($mask=$testReader.Read()){
+    if($mask.W -ne 395 -or $mask.H -ne 486 -or !$testReader.Major){throw 'Bad mask metadata'}
+    $count++
+   }
+   if($count -ne $rec.Written -or $testReader.Duration -lt .3){throw 'Recording duration or frame count mismatch'}
+  }finally{$testReader.Dispose()}
+ }
+ if($diagRuns.Count -ne 2){throw 'Missing segment names'}
+ $data=[IO.File]::ReadAllBytes($prevPath)
+ $broken=Join-Path $root 'broken.dcm'
+ [IO.File]::WriteAllBytes($broken,$data[0..25])
+ $bad=$false
+ try{$reader=[DiagnosticReader]::new($broken);try{$null=$reader.Read()}finally{$reader.Dispose()}}catch{$bad=$true}
+ if(!$bad){throw 'Truncated recording accepted'}
+ [IO.File]::WriteAllBytes($broken,[byte[]]@(1,2,3,4))
+ $bad=$false
+ try{$reader=[DiagnosticReader]::new($broken);$reader.Dispose()}catch{$bad=$true}
+ if(!$bad){throw 'Wrong file type accepted'}
+ $script:diagnostics=$false
+ Clear-Run
+ if($diagRuns.Count){throw 'Stale diagnostic references'}
+ '4.30 opt-in, pause/resume, timestamps, recording validation and reset passed'
+ $script:region=[Drawing.Rectangle]::new(10,10,315,390)
+ $script:frame=@();$who.Text='Overlay Tester';$area.Text='Practice'
+ Clear-Run
+ foreach($cycle in 1..3){
+  $heading.PerformClick()
+  $hideItem.PerformClick()
+  if(!$floatMode -or !$form.Visible -or $form.WindowState -ne 'Minimized' -or $floatMeter.Visible -or !$clock.IsRunning -or !$trayMeter.Visible){throw 'Lost taskbar or tray'}
+  $hideItem.PerformClick()
+  if(!$floatMeter.Visible){throw 'Show overlay failed'}
+  $hideItem.PerformClick()
+  if($cycle -eq 1){$openItem.PerformClick()}
+  elseif($cycle -eq 2){$form.WindowState='Normal';[Windows.Forms.Application]::DoEvents();Start-Sleep -Milliseconds 260;[Windows.Forms.Application]::DoEvents()}
+  else{$floatMeter.Pending=2;Start-Sleep -Milliseconds 260;[Windows.Forms.Application]::DoEvents()}
+  if(!$form.Visible -or $form.WindowState -ne 'Normal' -or $floatMode -or $floatMeter.Visible -or $trayMeter.Visible -or $form.IsDisposed){throw "Dashboard recovery failed $cycle"}
+ }
+ Stop-Run
+ '4.30.1 repeated hide, show, menu, taskbar and shortcut restore passed'
  $form.Dispose();return
 }
 Clear-Run
