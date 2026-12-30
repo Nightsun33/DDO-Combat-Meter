@@ -15,3 +15,8 @@
 
 Still seeing a problem? [Collect a test run](Testing-Guide.md) or [open an issue](https://github.com/Nightsun33/DDO-Combat-Meter/issues).
 
+
+
+## Cannot save character.txt
+
+Use **Save folder** to choose a writable location, then restart. If a drive is disconnected, reconnect it before launching. [Storage guide](Quick-Start.md#choose-where-to-save)

@@ -1,6 +1,12 @@
 # Getting started with DDO Combat Meter
 
-[Download the community beta](https://github.com/Nightsun33/DDO-Combat-Meter/releases) and choose **DDO-Combat-Meter-4.30.1.zip** under Assets. Extract the ZIP first. Run the unsigned Windows script **DDO Combat Meter.cmd** after reviewing it. It uses Windows PowerShell, Windows Forms and English OCR.
+[Download the community beta](https://github.com/Nightsun33/DDO-Combat-Meter/releases) and choose **DDO-Combat-Meter-4.30.4.zip** under Assets. Extract the ZIP first. Run the unsigned Windows script **DDO Combat Meter.cmd** after reviewing it. It uses Windows PowerShell, Windows Forms and English OCR.
+
+## Choose where to save
+
+On first launch, choose **Documents** (default), **Application folder** (portable) or **Custom folder**. Existing installations reuse recognised data. To change the location, open **Show runs** if necessary, select **Save folder**, finish the run and restart. The title bar shows the history location. Old files stay in place. Use **Import history** to copy past runs.
+
+For portable use, extract the ZIP to a writable folder on a drive you intend to keep. Keep the entire `Data` folder beside the script, including `ddocm-portable.txt`. Close the app before extracting an upgrade into the same folder. Back up your data before reinstalling Windows. For custom storage, select the same folder again after reinstalling.
 
 ## Set up the log
 
@@ -34,7 +40,7 @@ Quest DPS includes downtime. Active DPS estimates time spent fighting. Compare r
 
 ## Optional diagnostic replay
 
-Open **OCR settings and results** while paused. Enable **Save diagnostic recording**, apply, then start. Pause to finish the file. Choose **Replay** and open the .dcm file in Documents/DDO Combat Meter/Diagnostics. [Recording and privacy instructions](Testing-Guide.md). No FFmpeg is needed for .dcm files.
+Open **OCR settings and results** while paused. Enable **Save diagnostic recording**, apply, then start. Pause to finish the file. Choose **Replay** and open the .dcm file in the Diagnostics subfolder of your save location (Data/Diagnostics in portable mode). [Recording and privacy instructions](Testing-Guide.md). No FFmpeg is needed for .dcm files.
 
 ## Optional video replay
 
