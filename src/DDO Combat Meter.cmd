@@ -1559,7 +1559,7 @@ function Save-Run($path){
 [Windows.Forms.Application]::EnableVisualStyles()
 $form=[Windows.Forms.Form]::new()
 $form.Add_FormClosed({if($capture){$capture.Dispose()}})
-$form.Text='DDO Combat Meter 4.30.1'
+$form.Text='DDO Combat Meter 4.30.4'
 $form.ClientSize=[Drawing.Size]::new(816,738)
 $form.FormBorderStyle='FixedSingle';$form.MaximizeBox=$false
 $form.TopMost=$true;$form.BackColor='#101923';$form.ForeColor='White'
@@ -1616,17 +1616,148 @@ $compact.Add_Click({
  if($form.ClientSize.Width -gt 400){$form.ClientSize=[Drawing.Size]::new(400,738);$compact.Text='Show runs'}
  else{$form.ClientSize=[Drawing.Size]::new(816,738);$compact.Text='Hide runs'}
 })
-$root=Join-Path ([Environment]::GetFolderPath('MyDocuments')) 'DDO Combat Meter'
-if($Test){$root=Join-Path ([IO.Path]::GetTempPath()) ([guid]::NewGuid().ToString())}
-[void][IO.Directory]::CreateDirectory($root)
-$captureSettings=Join-Path $root 'capture-settings.txt'
+function Confirm-Storage($dir){
+ if(!$dir){throw 'Folder unavailable'}
+ [void][IO.Directory]::CreateDirectory($dir)
+ $probe=Join-Path $dir ([guid]::NewGuid().ToString()+'.tmp')
+ $stream=[IO.File]::Open($probe,'CreateNew','Write','None')
+ try{$stream.WriteByte(1)}finally{$stream.Dispose();[IO.File]::Delete($probe)}
+ foreach($name in 'character.txt','companions.json','titles.json','capture-settings.txt','overlay.json'){
+  $p=Join-Path $dir $name
+  if([IO.Directory]::Exists($p)){throw 'Settings path is a directory'}
+  if([IO.File]::Exists($p)){[IO.File]::Open($p,'Open','Write','ReadWrite').Dispose()}
+ }
+}
+function Use-LocalStorage {
+ Confirm-Storage $fallbackDir
+ $script:root=$fallbackDir
+ $script:profileFile=Join-Path (Settings-Dir) 'character.txt'
+ $script:companionFile=Join-Path (Settings-Dir) 'companions.json'
+ $script:knownFile=Join-Path (Settings-Dir) 'titles.json'
+ $script:captureSettings=Join-Path (Settings-Dir) 'capture-settings.txt'
+ $script:overlayPath=Join-Path (Settings-Dir) 'overlay.json'
+ $script:storageLabel='%LOCALAPPDATA%\DDO Combat Meter'
+ $form.Text='DDO Combat Meter 4.30.4  |  Saves in '+$storageLabel
+}
+$script:storageLabel='Documents / DDO Combat Meter'
+$fallbackDir=Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'DDO Combat Meter'
+function Remember-Folder($location,$pref){
+ if(![IO.Directory]::Exists($location)){throw 'Select an existing folder.'}
+ Confirm-Storage $location
+ [void][IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($pref))
+ [IO.File]::WriteAllText($pref,$location)
+}
+function Read-Storage($pref){
+ $choice=[IO.File]::ReadAllText($pref).Trim()
+ if(![IO.Directory]::Exists($choice)){throw 'Saved folder is unavailable.'}
+ Confirm-Storage $choice
+ return $choice
+}
+$folderPref=Join-Path $fallbackDir 'data-folder.txt'
+$script:customStorage=$false
+$script:portable=$false
+function Settings-Dir {
+ if($portable){return (Join-Path $portableDir 'Settings')}
+ return $root
+}
+function Open-Portable($dir){
+ foreach($part in 'Settings','History','Exports','Diagnostics'){Confirm-Storage (Join-Path $dir $part)}
+ return (Join-Path $dir 'History')
+}
+function Has-RunsOrSettings($dir){
+ if(!$dir -or ![IO.Directory]::Exists($dir)){return $false}
+ foreach($name in 'character.txt','titles.json','overlay.json','companions.json','capture-settings.txt'){
+  if([IO.File]::Exists((Join-Path $dir $name))){return $true}
+ }
+ return [bool](Get-ChildItem -LiteralPath $dir -Filter 'run-*.json' -File -ErrorAction SilentlyContinue | Select-Object -First 1)
+}
+function Find-Storage {
+ if([IO.File]::Exists($portableFlag)){return Open-Portable $portableDir}
+ if([IO.File]::Exists($folderPref)){return Read-Storage $folderPref}
+ if(Has-RunsOrSettings $documentsDir){
+  try{Confirm-Storage $documentsDir;return $documentsDir}catch{Confirm-Storage $fallbackDir;return $fallbackDir}
+ }
+ if(Has-RunsOrSettings $fallbackDir){Confirm-Storage $fallbackDir;return $fallbackDir}
+}
+function Choose-Mode($mode,$location){
+ if($mode -eq 1){
+  $dest=Open-Portable $portableDir
+  if(![IO.File]::Exists($portableFlag)){[IO.File]::WriteAllText($portableFlag,'DDO Combat Meter portable storage')}
+  return $dest
+ }
+ if($mode -eq 0){$location=$documentsDir;Confirm-Storage $location}
+ Remember-Folder $location $folderPref
+ if([IO.File]::Exists($portableFlag)){[IO.File]::Delete($portableFlag)}
+ return $location
+}
+function Pick-Storage($current,$owner){
+ $win=[Windows.Forms.Form]::new()
+ try{
+  $win.Text='DDO Combat Meter  |  Save folder'
+  $win.StartPosition='CenterScreen';$win.ClientSize=[Drawing.Size]::new(516,298)
+  $win.FormBorderStyle='FixedDialog';$win.MaximizeBox=$false;$win.MinimizeBox=$false
+  $win.Font=[Drawing.Font]::new('Segoe UI',10)
+  $info=[Windows.Forms.Label]::new();$info.SetBounds(16,12,484,48)
+  $info.Text=if($current){"Current history folder: $current"}else{'Choose where to keep your runs and settings. You can change this later using Save folder.'}
+  $win.Controls.Add($info)
+  $options=@()
+  $labels=@('Documents (default)','Application folder (portable)','Custom folder...')
+  $paths=@($documentsDir,$portableDir,'Select an existing folder on any drive.')
+  foreach($k in 0..2){
+   $r=[Windows.Forms.RadioButton]::new();$r.Text=$labels[$k];$r.SetBounds(16,(60+54*$k),480,24)
+   $win.Controls.Add($r);$options+=$r
+   $line=[Windows.Forms.Label]::new();$line.SetBounds(36,(84+54*$k),460,23);$line.AutoEllipsis=$true;$line.Text=$paths[$k];$win.Controls.Add($line)
+  }
+  $idx=if(!$current -or $current -eq $documentsDir){0}elseif($portable){1}else{2}
+  $options[$idx].Checked=$true
+  $note=[Windows.Forms.Label]::new();$note.SetBounds(16,222,486,24);$note.Text='Existing files stay in their original folder.';$win.Controls.Add($note)
+  $ok=[Windows.Forms.Button]::new();$ok.Text='Continue';$ok.SetBounds(286,252,102,33);$ok.DialogResult='OK'
+  $cancel=[Windows.Forms.Button]::new();$cancel.Text='Cancel';$cancel.SetBounds(396,252,102,33);$cancel.DialogResult='Cancel'
+  $win.Controls.AddRange(@($ok,$cancel));$win.AcceptButton=$ok;$win.CancelButton=$cancel
+  while($win.ShowDialog($owner) -eq 'OK'){
+   try{
+    if($options[0].Checked){return Choose-Mode 0 ''}
+    if($options[1].Checked){return Choose-Mode 1 ''}
+    $pick=[Windows.Forms.FolderBrowserDialog]::new()
+    try{
+     $pick.Description='Choose a dedicated meter folder.'
+     if($current){$pick.SelectedPath=$current}
+     if($pick.ShowDialog($owner) -eq 'OK'){return Choose-Mode 2 $pick.SelectedPath}
+    }finally{$pick.Dispose()}
+   }catch{[void][Windows.Forms.MessageBox]::Show("Cannot use that folder. Choose a different location. "+$_.Exception.GetBaseException().Message,'Save folder')}
+  }
+ }finally{$win.Dispose()}
+}
+if($Test){
+ $script:root=Join-Path ([IO.Path]::GetTempPath()) ([guid]::NewGuid().ToString())
+ $fallbackDir=Join-Path $root 'fallback'
+ Confirm-Storage $root
+}else{
+ $portableDir=Join-Path ([IO.Path]::GetDirectoryName($env:DDOCM_METER)) 'Data'
+ $portableFlag=Join-Path $portableDir 'ddocm-portable.txt'
+ $docsBase=[Environment]::GetFolderPath('MyDocuments')
+ $documentsDir=if($docsBase){Join-Path $docsBase 'DDO Combat Meter'}else{''}
+ try{$script:root=Find-Storage}
+ catch{
+  if([Windows.Forms.MessageBox]::Show('Saved folder unavailable. Reconnect the drive and restart, or choose another location now. Choose another folder?','DDO Combat Meter','YesNo') -ne 'Yes'){return}
+  $script:root=$null
+ }
+ if(!$root){$script:root=Pick-Storage '' $null}
+ if(!$root){return}
+ $script:portable=[IO.File]::Exists($portableFlag)
+ $script:customStorage=$portable -or $root -ne $documentsDir
+ $script:storageLabel=$root
+ $form.Text='DDO Combat Meter 4.30.4  |  Saves in '+$root
+}
+
+$script:captureSettings=Join-Path (Settings-Dir) 'capture-settings.txt'
 if(!$Test -and (Test-Path -LiteralPath $captureSettings)){
  $pref=[IO.File]::ReadAllText($captureSettings)
  if($pref -match '^(30|45|60),(5|10|15)(?:,(True|False))?$'){[MaskCache]::Rate=[int]$Matches[1];[MaskCache]::Seconds=[int]$Matches[2];[MaskCache]::Raid=$Matches[3] -eq "True"}
 }
-$knownFile=Join-Path $root 'titles.json'
+$script:knownFile=Join-Path (Settings-Dir) 'titles.json'
 $script:known=@()
-if(Test-Path $knownFile){$script:known=@(Get-Content $knownFile -Raw | ConvertFrom-Json)}
+if(Test-Path -LiteralPath $knownFile){$script:known=@(Get-Content -LiteralPath $knownFile -Raw | ConvertFrom-Json)}
 $script:manualTitle=$false;$script:fixedGame=$null;$script:hudStatus='';$script:watch=$null;$script:candidate='';$script:reads=0;$script:due=0
 function Key-Title([string]$value){($value.ToLowerInvariant() -replace '[^a-z0-9]','')}
 Add-Type -TypeDefinition @'
@@ -1740,8 +1871,8 @@ function Read-HistoryFiles($folder){
  }
 }
 $script:history=@()
-foreach($file in (Get-ChildItem $root -Filter 'run-*.json' | Sort-Object {Get-RunStamp $_.Name} -Descending)){
- try{$record=Get-Content $file.FullName -Raw | ConvertFrom-Json -ErrorAction Stop;Resolve-OldRun $record (Get-RunStamp $file.Name);$script:history+=$record}catch{continue}
+foreach($file in (Get-ChildItem -LiteralPath $root -Filter 'run-*.json' | Sort-Object {Get-RunStamp $_.Name} -Descending)){
+ try{$record=Get-Content -LiteralPath $file.FullName -Raw | ConvertFrom-Json -ErrorAction Stop;Resolve-OldRun $record (Get-RunStamp $file.Name);$script:history+=$record}catch{continue}
 }
 $null=Ui Label 'QUEST TRACKING' 414 12 340 21 10 $mint
 $null=Ui Label 'Character' 414 42 151 19 9 $dim
@@ -1775,9 +1906,9 @@ $mantle.Appearance='Button';$mantle.FlatStyle='Flat';$mantle.TextAlign='MiddleCe
 $mantle.BackColor='#24384B';$mantle.FlatAppearance.CheckedBackColor='#60E6C0'
 $mantle.FlatAppearance.BorderSize=0
 $breakdown=Ui Label '' 414 652 398 85 9 $mint
-$companionFile=Join-Path $root 'companions.json'
+$script:companionFile=Join-Path (Settings-Dir) 'companions.json'
 $script:profiles=@()
-if(Test-Path $companionFile){$script:profiles=@(Get-Content $companionFile -Raw|ConvertFrom-Json)}
+if(Test-Path -LiteralPath $companionFile){$script:profiles=@(Get-Content -LiteralPath $companionFile -Raw|ConvertFrom-Json)}
 function Update-Names {
  $script:rules=@()
  foreach($kind in 'Pet','Summon'){
@@ -1877,7 +2008,7 @@ function Measure-Run([double]$testTime=-1) {
 }
 function Show-Detail {
  $i=$list.SelectedIndex
- if($i -lt 0){$detail.Text='History saves in Documents / DDO Combat Meter';return}
+ if($i -lt 0){$detail.Text='History saves in '+$storageLabel;return}
  $r=$rows[$i]
  $detail.Text="{0}   /   {1:N0} dmg in {2:N1}s`r`nQuest {3:N0}   Active {4:N0}   Peak {5:N0}   Best 30s {6}`r`n{7} gaps   /   {8} dropped   /   {9}" -f $r.Character,$r.Damage,$r.Seconds,$r.QuestDPS,$r.ActiveDPS,$r.Peak,$r.Sustained,$r.Gaps,$r.Dropped,$r.Reason
  if($r.Divine.Uses){$detail.Text+="  Turns $($r.Divine.Uses) / C $([int]$r.Divine.Cowered) K $($r.Divine.Destroyed)"}
@@ -1913,7 +2044,7 @@ $filter.Add_CheckedChanged({Refresh-Runs})
 $area.Add_TextChanged({Refresh-Runs})
 function Save-Companions {
  $script:profiles=@($profiles|Where-Object {$_.Character -ne $who.Text.Trim()})+@([pscustomobject]@{Character=$who.Text.Trim();Pet=$petName.Text;Mantle=$mantle.Checked;Summons=$summonNames.Text})
- ConvertTo-Json -InputObject $profiles | Set-Content $companionFile -Encoding UTF8
+ ConvertTo-Json -InputObject $profiles | Set-Content -LiteralPath $companionFile -Encoding UTF8
 }
 $mantle.Add_CheckedChanged({
  try{
@@ -1932,8 +2063,8 @@ $who.Add_TextChanged({
  $script:playerPattern=if($who.Text.Trim()){'(?i)(?:^|\(Combat\):\s*)'+[regex]::Escape($who.Text.Trim())+'\s+(?=hits?\b|attacks?\b|critically\b|deals?\b)'}else{''}
  Refresh-Runs
 })
-$profileFile=Join-Path $root 'character.txt'
-if($Test){$who.Text='Test Ranger'}elseif(Test-Path $profileFile){$who.Text=([IO.File]::ReadAllText($profileFile)).Trim()}
+$script:profileFile=Join-Path (Settings-Dir) 'character.txt'
+if($Test){$who.Text='Test Ranger'}elseif(Test-Path -LiteralPath $profileFile){$who.Text=([IO.File]::ReadAllText($profileFile)).Trim()}
 function Show-Stats {
  Measure-Run
  $t=if($replay){$movieTime}else{$clock.Elapsed.TotalSeconds}
@@ -2134,7 +2265,7 @@ function Observe-Title([string]$title){
 function New-Recording {
  if(!$script:diagnostics){return}
  if($region.Width*$region.Height -gt 1600000 -or $region.Width -gt 8192 -or $region.Height -gt 8192){throw 'Select just the combat log to record.'}
- $folder=Join-Path $root 'Diagnostics'
+ $folder=Join-Path $(if($portable){$portableDir}else{$root}) 'Diagnostics'
  [void][IO.Directory]::CreateDirectory($folder)
  $name=($who.Text.Trim() -replace '[^a-zA-Z0-9_-]','_')
  $path=Join-Path $folder ("DDO-"+$name.Substring(0,[math]::Min(40,$name.Length))+"-"+(Get-Date -Format 'yyyyMMdd-HHmmss-fffffff')+'.dcm')
@@ -2145,8 +2276,18 @@ function New-Recording {
 }
 function Start-Meter {
  if(!$who.Text.Trim() -or !$area.Text.Trim()){throw 'Enter a character and area first.'}
- [IO.File]::WriteAllText($profileFile,$who.Text.Trim())
- Save-Companions
+ try{
+  [IO.File]::WriteAllText($profileFile,$who.Text.Trim())
+  Save-Companions
+ }catch{
+  try{
+   if($customStorage){throw 'Save folder unavailable. Check the drive or use Save folder and restart.'}
+   Use-LocalStorage
+   [IO.File]::WriteAllText($profileFile,$who.Text.Trim())
+   Save-Companions
+   Show-Detail
+  }catch{throw 'Cannot save settings. Check Local AppData permissions and free space.'}
+ }
  Update-Names
  Scan
  if(!$Test -and $auto.Checked -and !$manualTitle){
@@ -2186,12 +2327,12 @@ $learn.Add_Click({
   if($clock.IsRunning){$notice.Text="Registered   /   $label"}
   if(!$clock.IsRunning -and [Windows.Forms.MessageBox]::Show($form,"Remember '$title' as '$label'?",'Register area','YesNo') -ne 'Yes'){return}
   $script:known=@($known|Where-Object {$_.Key -ne $id})+@([pscustomobject]@{Key=$id;Name=$label})
-  ConvertTo-Json -InputObject $known|Set-Content $knownFile -Encoding UTF8
+  ConvertTo-Json -InputObject $known|Set-Content -LiteralPath $knownFile -Encoding UTF8
   $notice.Text="Registered   /   $label"
  }catch{$notice.Text=$_.Exception.Message}
 })
 $preset=Ui Button 'Use DDO layout' 16 613 162 36 10
-$quality=Ui Button 'OCR settings and results' 410 613 227 36 9
+$quality=Ui Button 'OCR settings and results' 410 613 158 36 8
 function FF-Valid([string]$path){
  return ($path -match '^[a-z]:\\.+\\ffmpeg\.exe\z' -and [IO.File]::Exists($path))
 }
@@ -2219,7 +2360,7 @@ function FF-Pick($parent){
  }finally{$picker.Dispose()}
 }
 $script:ffConfig=Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'DDO Combat Meter\ffmpeg-path.txt'
-if($Test){$script:ffConfig=Join-Path $root 'ffmpeg-path.txt'}
+if($portable){$script:ffConfig=Join-Path (Settings-Dir) 'ffmpeg-path.txt'}elseif($Test){$script:ffConfig=Join-Path $root 'ffmpeg-path.txt'}
 $script:diagRuns=@();$script:diagnostics=$false;$script:diagFile='';$script:lastDiag=''
 $diagLabel=Ui Label '' 16 593 374 19 8 $mint
 $quality.Add_Click({
@@ -2236,7 +2377,7 @@ $quality.Add_Click({
  $top=[Windows.Forms.Label]::new();$top.SetBounds(14,10,508,26);$top.Text='Live target FPS           Cache seconds          Pause to change';$dlg.Controls.Add($top)
  $diagOpt=[Windows.Forms.CheckBox]::new();$diagOpt.SetBounds(14,74,516,24);$diagOpt.Text='Save diagnostic recording (.dcm) for each live segment'
  $diagOpt.Checked=$script:diagnostics;$diagOpt.Enabled=!$clock.IsRunning;$dlg.Controls.Add($diagOpt)
- $privacy=[Windows.Forms.Label]::new();$privacy.SetBounds(14,101,512,43);$privacy.Text='Includes readable text in the selected log. Saved under Documents / DDO Combat Meter / Diagnostics. Pause ends the file.';$dlg.Controls.Add($privacy)
+ $privacy=[Windows.Forms.Label]::new();$privacy.SetBounds(14,101,512,43);$privacy.Text='Includes readable text in the selected log. Saved under '+$(if($portable){$portableDir}else{$storageLabel})+' / Diagnostics. Pause ends the file.';$dlg.Controls.Add($privacy)
  $box=[Windows.Forms.TextBox]::new();$box.Multiline=$true;$box.ReadOnly=$true;$box.ScrollBars='Vertical';$box.BackColor='#162839';$box.ForeColor='White';$box.SetBounds(14,146,512,357);$dlg.Controls.Add($box)
  $download=[Windows.Forms.Button]::new();$download.Text='Download FFmpeg';$download.SetBounds(14,515,163,38)
  $chooseFF=[Windows.Forms.Button]::new();$chooseFF.Text='Choose FFmpeg';$chooseFF.SetBounds(182,515,160,38)
@@ -2293,7 +2434,14 @@ $quality.Add_Click({
  }finally{$tick.Dispose();$dlg.Dispose()}
 })
 
-$import=Ui Button 'Import history' 646 613 150 36 10
+$folderBtn=Ui Button 'Save folder' 574 613 109 36 9
+$folderBtn.Add_Click({
+ $next=Pick-Storage $root $form
+ if($next){
+  [void][Windows.Forms.MessageBox]::Show("After restarting the meter, history will be saved in:`r`n$next`r`n`r`nCurrent saves remain in:`r`n$root`r`n`r`nFinish any active run before restarting. Use Import history to copy previous runs.",'Save folder')
+ }
+})
+$import=Ui Button 'Import history' 689 613 108 36 9
 function Import-History($folder,$selected=$null){
  $seen=@{}
  foreach($existing in (Get-ChildItem -LiteralPath $root -Filter 'run-*.json')){
@@ -2346,7 +2494,7 @@ function Choose-History($folder){
 $import.Add_Click({
  if($clock.IsRunning){$state.Text='Pause before importing.';return}
  $picker=[Windows.Forms.FolderBrowserDialog]::new()
- $picker.Description='Select a previous meter history folder in Documents'
+ $picker.Description='Select a previous meter history folder'
  $picker.ShowNewFolderButton=$false
  try{if($picker.ShowDialog($form) -eq 'OK'){
   Choose-History $picker.SelectedPath
@@ -2504,7 +2652,7 @@ $save.Add_Click({
  if($clock.IsRunning){Stop-Run}
  if(!$events.Count -and !$incidents.Count -and !$turns.Count){$state.Text='No events to export yet.';return}
  Stop-Run
- $dlg=[Windows.Forms.SaveFileDialog]::new();$dlg.Filter='CSV files|*.csv';$dlg.FileName=$(if($replay){'DDO-Replay-'}else{'DDO-Combat-'})+($who.Text.Trim() -replace '[^a-zA-Z0-9_-]','_' )+'-'+(Get-Date -Format yyyyMMdd-HHmmss)+'.csv'
+ $dlg=[Windows.Forms.SaveFileDialog]::new(); $dlg.InitialDirectory=$(if($portable){Join-Path $portableDir 'Exports'}else{$root});$dlg.Filter='CSV files|*.csv';$dlg.FileName=$(if($replay){'DDO-Replay-'}else{'DDO-Combat-'})+($who.Text.Trim() -replace '[^a-zA-Z0-9_-]','_' )+'-'+(Get-Date -Format yyyyMMdd-HHmmss)+'.csv'
  try{if($dlg.ShowDialog($form) -eq 'OK'){Save-Run $dlg.FileName;$state.Text=if($replay){'Replay exported. Reset for live capture.'}else{'Saved. Start to resume.'}}else{$state.Text='Paused.'}}catch{$state.Text=$_.Exception.Message}finally{$dlg.Dispose()}
 })
 Add-Type -ReferencedAssemblies System.Windows.Forms,System.Drawing -TypeDefinition @'
@@ -2589,7 +2737,7 @@ public class MeterFloat : Form {
 $floatMeter=[MeterFloat]::new()
 $trayMeter=[Windows.Forms.NotifyIcon]::new()
 $trayMeter.Icon=[Drawing.SystemIcons]::Application
-$trayMeter.Text='DDO Combat Meter 4.30.1'
+$trayMeter.Text='DDO Combat Meter 4.30.4'
 $floatMenu=[Windows.Forms.ContextMenuStrip]::new()
 $trayMeter.ContextMenuStrip=$floatMenu
 $floatMeter.ContextMenuStrip=$floatMenu
@@ -2718,7 +2866,7 @@ foreach($label in 'Quest DPS','Active DPS','Peak 3s','Top crit','Total damage','
  $opt.CheckOnClick=$true;$opt.Checked=$floatFields.Count -lt 7
  $floatFields+=$opt
 }
-$overlayPath=Join-Path $root 'overlay.json'
+$script:overlayPath=Join-Path (Settings-Dir) 'overlay.json'
 function Save-OverlayPrefs {
  $selected=@($floatFields|Where-Object Checked|ForEach-Object {$_.Text})
  $data=[pscustomobject]@{Left=$floatPoint.X;Top=$floatPoint.Y;Opacity=[int]($floatMeter.Opacity*100);Fields=$selected;Locked=$floatMeter.Locked}
@@ -2869,7 +3017,7 @@ if($Test){
  if($metrics.active -ne 10 -or $metrics.damage -ne 3319 -or $metrics.peak -ne (2314/3.0)){throw 'Metrics failed'}
  Measure-Run 40
  if($metrics.best -ne (3319/30.0) -or $fighting -ne 331.9 -or $overall -ne (3319/40.0)){throw 'DPS time windows failed'}
- $savedRun=Get-Content (Get-ChildItem $root -Filter 'run-*.json')[0].FullName -Raw | ConvertFrom-Json
+ $savedRun=Get-Content (Get-ChildItem -LiteralPath $root -Filter 'run-*.json')[0].FullName -Raw | ConvertFrom-Json
  if($savedRun.Damage -ne 2314 -or $savedRun.Quest -ne 'First Quest'){throw 'History persistence failed'}
  'Disk history, total, active and sustained DPS checks passed'
  Clear-Run
@@ -2897,7 +3045,7 @@ if($Test){
  $who.Text='Test Ranger'
  if((Parse-Hit 'Test Ranger hits Ogre for 33 fire damage.').Damage -ne 33 -or (Parse-Hit 'Another Ranger hits Ogre for 100 fire damage.')){throw 'Named player check failed'}
  $oldRoot=$root
- $root=Join-Path $oldRoot 'new'
+ $script:root=Join-Path $oldRoot 'new'
  [void][IO.Directory]::CreateDirectory($root)
  $script:history=@()
  $imported=Import-History $oldRoot
@@ -2985,7 +3133,7 @@ if($Test){
  $chosen=@($opts|Where-Object {$_.Data.Character -eq 'Ranger 2'})
  if($chosen.Count -ne 1 -or (Import-History $legacy $chosen) -ne 1 -or (Import-History $legacy $chosen) -ne 0){throw 'Selective import failed'}
  if(!(Test-Path (Join-Path $root 'run-Ranger 2 - Test_ A_B - 20260101-120000-0000002.json')) -or ($history.Character -contains 'Ranger 1')){throw 'Filename or filter failed'}
- if(!(Get-ChildItem $root -Filter 'run-Test Ranger - *.json')){throw 'Named save missing'}
+ if(!(Get-ChildItem -LiteralPath $root -Filter 'run-Test Ranger - *.json')){throw 'Named save missing'}
  'Named saves, legacy selection, invalid filename characters and duplicate checks passed'
  Clear-Run
  $script:previous=@()
@@ -3430,7 +3578,39 @@ if($Test){
   if(!$form.Visible -or $form.WindowState -ne 'Normal' -or $floatMode -or $floatMeter.Visible -or $trayMeter.Visible -or $form.IsDisposed){throw "Dashboard recovery failed $cycle"}
  }
  Stop-Run
- '4.30.1 repeated hide, show, menu, taskbar and shortcut restore passed'
+ '4.30.4 repeated hide, show, menu, taskbar and shortcut restore passed'
+ $testPref=Join-Path $root 'prefdata-folder.txt'
+ $chosen=Join-Path $root 'Test [data] folder'
+ [void][IO.Directory]::CreateDirectory($chosen)
+ Remember-Folder $chosen $testPref
+ if((Read-Storage $testPref) -ne $chosen){throw 'Folder round trip failed'}
+ [IO.Directory]::Delete($chosen)
+ $missing=$false
+ try{Read-Storage $testPref}catch{$missing=$true}
+ if(!$missing -or [IO.Directory]::Exists($chosen)){throw 'Missing drive test failed'}
+ '4.30.4 folder selection persistence and missing folder passed'
+ $documentsDir=Join-Path $root 'Documents'
+ $portableDir=Join-Path $root 'App v1\Data'
+ $portableFlag=Join-Path $portableDir 'ddocm-portable.txt'
+ $folderPref=Join-Path $fallbackDir 'data-folder.txt'
+ if(Find-Storage){throw 'Unexpected first launch path'}
+ if((Choose-Mode 0 '') -ne $documentsDir -or (Find-Storage) -ne $documentsDir){throw 'Documents mode failed'}
+ [void][IO.Directory]::CreateDirectory($chosen)
+ [void](Choose-Mode 2 $chosen)
+ if((Find-Storage) -ne $chosen){throw 'Custom mode failed'}
+ $portableHistory=Choose-Mode 1 ''
+ if((Find-Storage) -ne $portableHistory){throw 'Portable priority failed'}
+ $script:portable=$true
+ [IO.File]::WriteAllText((Join-Path (Settings-Dir) 'character.txt'),'Tester')
+ [IO.File]::WriteAllText((Join-Path $portableHistory 'run-sample.json'),'{}')
+ $moved=Join-Path $root 'App v2'
+ [IO.Directory]::Move((Join-Path $root 'App v1'),$moved)
+ $portableDir=Join-Path $moved 'Data'
+ $portableFlag=Join-Path $portableDir 'ddocm-portable.txt'
+ if(![IO.File]::Exists((Join-Path (Find-Storage) 'run-sample.json')) -or [IO.File]::ReadAllText((Join-Path (Settings-Dir) 'character.txt')) -ne 'Tester'){throw 'Moved portable data missing'}
+ [void](Choose-Mode 0 '')
+ if((Find-Storage) -ne $documentsDir -or [IO.File]::Exists($portableFlag)){throw 'Leaving portable mode failed'}
+ '4.30.4 Documents, custom, portable move, settings and switch back passed'
  $form.Dispose();return
 }
 Clear-Run
