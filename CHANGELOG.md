@@ -1,5 +1,15 @@
 # Changelog
 
+## 4.30.4
+- Choose Documents, portable or custom storage. Portable installations reuse Data when moved or upgraded.
+- Check write access and recognise existing settings and history.
+
+## 4.30.3
+- Added Save folder and remembered custom locations.
+
+## 4.30.2
+- Added a Local AppData fallback when Documents blocks profile saves.
+
 ## 4.30.1
 - Keep the dashboard minimised on the taskbar during overlay use.
 - Restore from the taskbar, tray or Ctrl+Alt+D even after hiding the overlay.
